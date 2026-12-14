@@ -25,7 +25,30 @@ from planlib.config import (
     layout_from_args,
 )
 from planlib.console import enable_utf8
+from planlib.evidence import check as evidence_check
+from planlib.evidence import pointer as evidence_pointer
 from planlib.shards import declared
+
+
+def _shard_acceptance(
+    layout: Layout, name: str, tasks: list
+) -> tuple[str, str, str]:
+    """Приёмка шарда: коммитнутый индекс Done-задач, иначе локальная doit-БД."""
+    proven = [
+        task
+        for task in tasks
+        if task.shard == name and task.status == "Done" and evidence_pointer(task)
+    ]
+    if proven:
+        results = [evidence_check(layout, task) for task in proven]
+        for state, detail, source in results:
+            if state != "up-to-date":
+                return state, detail, source
+        return "up-to-date", "", results[0][2]
+    state = acceptance_state(layout, name)
+    detail = "" if state == "up-to-date" else acceptance_detail(layout, name)
+    return state, detail, evidence_state(layout, name)
+
 
 def build(layout: Layout) -> dict:
     tasks = load_tasks(layout.tasks)
@@ -40,15 +63,14 @@ def build(layout: Layout) -> dict:
 
     rows: list[dict] = []
     for name in names:
-        state = acceptance_state(layout, name)
-        detail = "" if state == "up-to-date" else acceptance_detail(layout, name)
+        state, detail, evidence_source = _shard_acceptance(layout, name, tasks)
         rows.append(
             {
                 "name": name,
                 "in_dodo": True,
                 "tasks": linked.get(name, []),
                 "acceptance": state,
-                "evidence": evidence_state(layout, name),
+                "evidence": evidence_source,
                 "detail": detail,
             }
         )

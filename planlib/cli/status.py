@@ -28,6 +28,8 @@ from planlib.config import (
     layout_from_args,
 )
 from planlib.console import enable_utf8
+from planlib.evidence import check as evidence_check
+from planlib.evidence import pointer as evidence_pointer
 from planlib.model import sort_key
 from planlib.verdicts import ERROR_STATES, classify, detail_for, needs_detail
 
@@ -39,14 +41,21 @@ def build(layout: Layout, with_detail: bool = False) -> dict:
     by_id = {task.id: task for task in tasks}
     rows = []
     for task in tasks:
-        if task.shard:
+        if not task.shard:
+            state, verdict, detail = "no-acceptance", classify(task, "no-acceptance"), ""
+            source = "none"
+        elif evidence_pointer(task):
+            state, detail, source = evidence_check(layout, task)
+            verdict = classify(task, state)
+            detail = detail_for(task, state, detail, verdict, with_detail)
+        else:
             state = acceptance_state(layout, task.shard)
             verdict = classify(task, state)
             detail = ""
             if needs_detail(task, state, verdict, with_detail):
                 detail = acceptance_detail(layout, task.shard)
-        else:
-            state, verdict, detail = "no-acceptance", classify(task, "no-acceptance"), ""
+            detail = detail_for(task, state, detail, verdict, with_detail)
+            source = evidence_state(layout, task.shard)
         rows.append(
             {
                 "id": task.id,
@@ -56,8 +65,8 @@ def build(layout: Layout, with_detail: bool = False) -> dict:
                 "dependencies": task.dependencies,
                 "shard": task.shard,
                 "acceptance": state,
-                "evidence": evidence_state(layout, task.shard) if task.shard else "none",
-                "detail": detail_for(task, state, detail, verdict, with_detail),
+                "evidence": source,
+                "detail": detail,
                 "verdict": verdict,
                 "priority": task.priority,
                 "criteria": task.criteria,

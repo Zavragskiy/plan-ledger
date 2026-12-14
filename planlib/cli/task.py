@@ -18,7 +18,7 @@ import json
 import re
 import subprocess
 
-from planlib import acceptance_state, model
+from planlib import acceptance_state, clear_cache, model
 from planlib.config import (
     Layout,
     LayoutError,
@@ -26,6 +26,7 @@ from planlib.config import (
     layout_from_args,
 )
 from planlib.console import enable_utf8
+from planlib.evidence import closeout_evidence
 
 
 SHARD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -52,15 +53,14 @@ def _git_commit(layout: Layout) -> str | None:
 
 
 def _evidence(layout: Layout, task: model.Task) -> dict[str, str]:
-    """{shard, result, head_at_close}: HEAD на момент закрытия, не коммит изменения."""
-    evidence: dict[str, str] = {}
-    if task.shard:
-        evidence["shard"] = task.shard
-        evidence["result"] = acceptance_state(layout, task.shard)
-    commit = _git_commit(layout)
-    if commit:
-        evidence["head_at_close"] = commit
-    return evidence
+    """{shard, result, head_at_close} плюс {set, tree}, когда приёмка доказана.
+
+    ``set``/``tree`` — ссылка на коммитнутый индекс отпечатков (#21): вердикт
+    перестаёт зависеть от локальной doit-БД. Пишутся только при ``up-to-date``,
+    иначе «закрыл без прогона» стал бы зелёным.
+    """
+    state = acceptance_state(layout, task.shard) if task.shard else ""
+    return closeout_evidence(layout, task, state, head=_git_commit(layout))
 
 
 def _closeout(layout: Layout, task: model.Task, args: argparse.Namespace) -> model.Closeout:
@@ -212,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
 
     enable_utf8()
     args = parser.parse_args(argv)
+    clear_cache()  # кэш приёмки живёт один вызов команды, а не процесс целиком
     try:
         layout = layout_from_args(args)
     except LayoutError as error:

@@ -13,6 +13,7 @@ doit-БД. Если записи нет, шард получает ``no-evidence
 from __future__ import annotations
 
 import dbm
+import json
 import os
 import pathlib
 import re
@@ -109,6 +110,9 @@ def clear_cache() -> None:
     _CACHE.clear()
     _BATCH.clear()
     _EVIDENCE.clear()
+    from . import evidence  # локальный импорт: evidence сам зависит от acceptance
+
+    evidence.clear_cache()
 
 
 def _db_files(path: pathlib.Path) -> list[pathlib.Path]:
@@ -182,6 +186,38 @@ def evidence_state(layout: Layout, shard: str) -> str:
     if records is _NO_RECORDS:
         return "db"  # БД не читается: источником остаётся сам doit
     return "db" if shard in records else "none"
+
+
+def task_record(layout: Layout, shard: str) -> dict | None:
+    """Запись doit-БД шарда: ``{'deps:': [...], '<path>': [ts, size, md5], ...}``.
+
+    ``deps:`` — ровно ``file_dep`` задачи, которые doit считал входами приёмки;
+    отсюда evidence (#21) берёт список путей, не разбирая ``dodo.py`` и не
+    запуская второй процесс.
+    """
+    records = _records(layout)
+    if records is None or records is _NO_RECORDS or shard not in records:
+        return None
+    try:
+        database = dbm.open(str(layout.db), "r")
+    except _DBM_FAILURES:  # pragma: no cover - гонка с записью/чужой бэкенд
+        return None
+    try:
+        raw = database.get(shard.encode("utf-8"))
+    except _DBM_FAILURES:  # pragma: no cover
+        return None
+    finally:
+        try:
+            database.close()
+        except _DBM_FAILURES:  # pragma: no cover
+            pass
+    if raw is None:
+        return None
+    try:
+        record = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
 
 
 def _no_evidence_detail(shard: str) -> str:

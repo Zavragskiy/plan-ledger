@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from planlib import load_tasks
+from planlib import acceptance_state, clear_cache, load_tasks, model
 from planlib.config import (
     LayoutError,
     layout_arguments_parent,
@@ -22,7 +22,33 @@ from planlib.config import (
 )
 from planlib.console import enable_utf8
 from planlib.doit_cli import command, doit_executable, run
+from planlib.evidence import closeout_evidence
 from planlib.shards import declared
+
+
+def _backfill_evidence(layout, shards: list[str]) -> int:
+    """Обновить evidence Done-задач после повторной приёмки (`plan-run --done`).
+
+    Миграция 0.6: задачи, закрытые раньше, не имеют ``set``/``tree``. После
+    успешного прогона их шардов блок пересчитывается, и гейт перестаёт зависеть
+    от локальной doit-БД. Путь ``--all``/явных шардов план не трогает: CI не
+    должен делать checkout грязным.
+    """
+    targets = set(shards)
+    touched = 0
+    clear_cache()  # прогон только что переписал БД: состояние берём заново один раз
+    for task in load_tasks(layout.tasks):
+        if task.status != "Done" or not task.shard or task.shard not in targets:
+            continue
+        if task.closeout is None:
+            continue
+        state = acceptance_state(layout, task.shard)
+        if state != "up-to-date":
+            continue
+        task.closeout.evidence = closeout_evidence(layout, task, state)
+        model.save(task, layout.tasks)
+        touched += 1
+    return touched
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,6 +153,10 @@ def main(argv: list[str] | None = None) -> int:
     errors = (result.stderr or "").rstrip()
     if errors:
         print(errors)
+    if args.done and result.returncode == 0:
+        touched = _backfill_evidence(layout, args.shards)
+        if touched:
+            print(f"evidence refreshed for {touched} Done task(s)")
     return result.returncode
 
 

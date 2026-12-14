@@ -18,7 +18,7 @@ doit acceptance ─┘   plan-check    → is every "Done" actually proven?
 ```bash
 poetry add --editable /path/to/plan-ledger   # development
 # or
-poetry build && poetry add dist/plan_ledger-0.5.1-py3-none-any.whl
+poetry build && poetry add dist/plan_ledger-0.6.0-py3-none-any.whl
 ```
 
 Python `>=3.10`; dependencies `pyyaml`, `doit`, and `tomli` on 3.10.
@@ -169,16 +169,43 @@ plan-task set TASK-3 --status Done --check-ac 1,2 \
 - `closed_date` is written exactly on that transition and never moved by later edits
   (`updated_date` keeps its old meaning); retention and `plan-digest --since` read it.
 - Re-confirming `Done` with any closeout flag **replaces** the block instead of appending.
-- `evidence` is `{shard, result, head_at_close}`: the acceptance state at close time plus the short
-  HEAD **at the moment of closing** — this is not the commit that carries the closeout (that commit
-  does not exist yet), so `head_at_close` names the parent; `head_at_close` is omitted outside a git
-  checkout. `plan-task set ID --refresh-evidence` recomputes it later, e.g. after the closeout commit
+- `evidence` is `{shard, result, head_at_close}` plus, when the acceptance is `up-to-date`,
+  `{set, tree}` — the committed fingerprints of the shard's `file_dep` (see below). `head_at_close`
+  is the short HEAD **at the moment of closing** — this is not the commit that carries the closeout
+  (that commit does not exist yet), so it names the parent; it is omitted outside a git checkout.
+  `plan-task set ID --refresh-evidence` recomputes the block later, e.g. after the closeout commit
   lands, without touching the status or the rest of the block.
 - `## Notes` is preserved verbatim: hand-written paragraphs, `**emphasis**`, lists and blank lines
   survive `plan-task set`, and `--note` appends a bullet at the end of the section.
 - The gate reports `no-closeout` as a separate non-blocking class: historical `Done` tasks are not
   rewritten, and `plan-check --strict` turns the class into exit 2.
 - `plan-task show` prints the block; `plan-task list --json` carries `outcome` and `closed_date`.
+
+## Acceptance evidence
+
+0.6 makes the verdict a property of the commit, not of the machine: the proof of a `Done` task can
+travel with the repository.
+
+- Closing a task (and `--refresh-evidence`) stores two scalars in `evidence`: `set` — the key of the
+  shard's `file_dep` set — and `tree` — the digest of that set's fingerprints. They are written only
+  when the acceptance is `up-to-date`, so closing without a run still reports `stale`.
+- The set itself is one tracked file, `{state}/evidence/<set>.json`
+  (`{version, dodo, paths, ids}`), shared by every task with the same `file_dep`: one file for a
+  whole-tree `GATE_INPUTS`, not a copy per task.
+- Fingerprints are git blob ids from a single `git hash-object --stdin-paths` call: the clean
+  filters apply, so a CRLF checkout on Windows and an LF checkout in CI compare equal. Outside git
+  the fallback is sha256 of the bytes — machine-local, and named as such in the report.
+- `plan-check` and `plan-status` decide from the index: no `doit` subprocess and no `.doit.db`, so a
+  fresh clone or a CI runner reads `up-to-date` on an unchanged tree and `changed:` lists only real
+  content deltas.
+- The index also records the fingerprint of `dodo.py` (plus its sibling `*.py` modules when the dodo
+  lives in the state dir): editing the acceptance definition voids the proof instead of silently
+  keeping it.
+- The plan's own state (`tasks`, `{state}/evidence`, the doit database) is excluded from the
+  fingerprint with a warning on stderr — otherwise every closeout would invalidate its own proof.
+- `Done` tasks closed before 0.6 have no `set`/`tree` and keep the doit fallback; `plan-run --done`
+  (or `--refresh-evidence` for one task) backfills the fingerprints. One re-prove of the closed set,
+  then the gate is green on CI.
 
 ## Task ids and file names
 
@@ -299,6 +326,7 @@ Wire `plan-check` into pre-commit; [`.pre-commit-config.yaml`](.pre-commit-confi
 | `planlib/config.py` | layout resolution: config search, overrides, errors |
 | `planlib/model.py` | task model: frontmatter, sections, acceptance, `Blocked`, `owner` |
 | `planlib/acceptance.py` | doit invocation and status: `up-to-date` / `run` / `error` / `unknown` / `no-evidence` |
+| `planlib/evidence.py` | committed fingerprints: index `<state>/evidence/`, `set`/`tree`, git blob ids |
 | `planlib/shards.py` | shard discovery: `doit list` with a `task_*` AST fallback |
 | `planlib/cli/` | `task`, `status`, `gate`, `run`, `shard`, `init`, `importer`, `scraper` |
 | `backlog/` | demo project with three shards |
@@ -309,7 +337,9 @@ Wire `plan-check` into pre-commit; [`.pre-commit-config.yaml`](.pre-commit-confi
 
 ## Limits
 
-- `.doit.db` is local, so on CI every acceptance reads `run`; the gate checks freshness there.
+- `.doit.db` is local and only feeds the fallback: a `Done` task without committed fingerprints
+  (closed before 0.6) or with `evidence: "none"`. With fingerprints the verdict comes from the
+  repository, so CI reads the same state as the machine that ran the acceptance.
 - `plan-status`, `plan-check` and `plan-shard list` ask `doit` once per command: `doit list --status`
   reports U/R/E for every shard in one process, and `doit info` is called only for shards whose row
   needs a detail (stale or error). N tasks on M shards cost 1 + (shards that need a detail), not M.
@@ -322,6 +352,10 @@ Wire `plan-check` into pre-commit; [`.pre-commit-config.yaml`](.pre-commit-confi
   reported), `plan-check` gained the `no-closeout` verdict and `summary.no_closeout`,
   `plan-task list --json` gained `outcome`/`closed_date`, and `plan-task set` gained the closeout
   flags. Existing task files load unchanged.
+- 0.6.0 behaviour change: `evidence` may carry `set`/`tree` and the gate decides `Done` from the
+  tracked index `<state>/evidence/` before asking `doit`; `Done` tasks without those keys keep the
+  old behaviour until `plan-run --done` backfills them. JSON rows gained `evidence` (`index`/`db`/
+  `none`) and 0.5.2 added the `no-evidence` state; task files stay backward compatible.
 - Statuses are `To Do / In Progress / Blocked / Done`; a blocker's reason lives in notes.
 - CLI output is English by design: there is no localization layer. Task titles, paths and
   imported text stay whatever UTF-8 they are (Cyrillic included); use `--json` for machine

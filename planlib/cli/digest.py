@@ -27,6 +27,8 @@ from planlib.config import (
     layout_from_args,
 )
 from planlib.console import enable_utf8
+from planlib.evidence import check as evidence_check
+from planlib.evidence import pointer as evidence_pointer
 from planlib.model import Task, find, sort_key
 from planlib.shards import declared
 from planlib.verdicts import classify
@@ -73,9 +75,18 @@ def _shard_states(layout: Layout) -> tuple[dict[str, str], dict[str, int]]:
         names, _ = declared(layout)
     except (OSError, SyntaxError):
         names = []
+    tasks = load_tasks(layout.tasks)
     states = acceptance_states(layout) or {}
     proven = 0
     for name in names:
+        linked = [
+            task
+            for task in tasks
+            if task.shard == name and task.status == "Done" and evidence_pointer(task)
+        ]
+        if linked:
+            proven += all(evidence_check(layout, task)[0] == "up-to-date" for task in linked)
+            continue
         state = states.get(name)
         if state is None:
             state = acceptance_state(layout, name)
@@ -94,9 +105,12 @@ def build(layout: Layout, args: argparse.Namespace) -> dict:
     def state_of(task: Task) -> str:
         if not task.shard:
             return "no-acceptance"
-        if task.shard not in states:
-            states[task.shard] = acceptance_state(layout, task.shard)
-        return states[task.shard]
+        if task.id not in states:
+            if evidence_pointer(task):
+                states[task.id] = evidence_check(layout, task)[0]
+            else:
+                states[task.id] = acceptance_state(layout, task.shard)
+        return states[task.id]
 
     rows: list[dict] = []
     hidden = {"active": 0, "since": 0, "status": 0, "task": 0, "limit": 0}
@@ -242,7 +256,12 @@ def main(argv: list[str] | None = None) -> int:
         by_id = {task.id: task for task in load_tasks(layout.tasks)}
         for row in data["tasks"]:
             task = by_id[row["id"]]
-            row["detail"] = acceptance_detail(layout, task.shard) if task.shard else None
+            if not task.shard:
+                row["detail"] = None
+            elif evidence_pointer(task):
+                row["detail"] = evidence_check(layout, task)[1]
+            else:
+                row["detail"] = acceptance_detail(layout, task.shard)
 
     if args.json:
         print(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
