@@ -204,8 +204,11 @@ travel with the repository.
 - The plan's own state (`tasks`, `{state}/evidence`, the doit database) is excluded from the
   fingerprint with a warning on stderr — otherwise every closeout would invalidate its own proof.
 - `Done` tasks closed before 0.6 have no `set`/`tree` and keep the doit fallback; `plan-run --done`
-  (or `--refresh-evidence` for one task) backfills the fingerprints. One re-prove of the closed set,
-  then the gate is green on CI.
+  (or `--refresh-evidence` for one task) backfills the fingerprints. Tasks closed in 0.4.x *without*
+  a closeout are backfilled too: they get an evidence-only block (no invented outcome), so the
+  `no-closeout` class stays visible while the proof becomes repository-based. One re-prove of the
+  closed set, then the gate is green on CI; `plan-run --done` reports what it skipped and which
+  tasks still have no outcome.
 
 ## Task ids and file names
 

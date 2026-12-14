@@ -271,3 +271,81 @@ def test_refresh_after_a_new_run_repoints_the_proof(tmp_path, monkeypatch, capsy
     capsys.readouterr()
     assert gate.main([]) == 0
     assert "up-to-date" in capsys.readouterr().out
+
+
+def test_refresh_evidence_closes_the_gap_for_a_task_without_closeout(
+    tmp_path, monkeypatch, capsys
+):
+    layout = build(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    start_task(layout)
+    assert plan_run.main(["s1", "--quiet"]) == 0
+    task = model.find(layout.tasks, "TASK-1")
+    task.status = "Done"
+    task.closed = "2026-01-01 00:00"
+    model.save(task, layout.tasks)
+    capsys.readouterr()
+
+    assert plan_task.main(["set", "TASK-1", "--refresh-evidence"]) == 0
+    saved = model.find(layout.tasks, "TASK-1")
+    assert saved.closeout is not None
+    assert saved.closeout.outcome == "", "outcome не выдумывается"
+    assert "outcome" not in saved.closeout.to_dict()
+    assert saved.closeout.evidence.get("set")
+    assert saved.closeout.evidence.get("tree")
+
+    drop_db(layout)
+    capsys.readouterr()
+    assert gate.main([]) == 0, "доказательство теперь в репозитории"
+    output = capsys.readouterr().out
+    assert "up-to-date" in output
+    assert "no-closeout" in output, "амнистия 0.4.x остаётся видимой"
+    assert gate.main(["--strict"]) == 2
+
+
+def test_plan_run_done_backfills_a_task_without_closeout(tmp_path, monkeypatch, capsys):
+    layout = build(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    start_task(layout)
+    assert plan_run.main(["s1", "--quiet"]) == 0
+    task = model.find(layout.tasks, "TASK-1")
+    task.status = "Done"
+    task.closed = "2026-01-01 00:00"
+    model.save(task, layout.tasks)
+    capsys.readouterr()
+
+    assert plan_run.main(["--done"]) == 0
+    output = capsys.readouterr().out
+    assert "evidence refreshed for 1 Done task(s)" in output
+    assert "no closeout: evidence recorded" in output
+    assert "plan-task set TASK-1 --outcome" in output
+    saved = model.find(layout.tasks, "TASK-1")
+    assert saved.closeout.evidence.get("tree")
+
+    drop_db(layout)
+    assert gate.main([]) == 0
+
+
+def test_plan_run_done_reports_skipped_tasks(tmp_path, monkeypatch, capsys):
+    layout = build(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    proved_task(layout)
+    capsys.readouterr()
+    monkeypatch.setattr(
+        "planlib.cli.run.acceptance_state", lambda layout_arg, shard: "run"
+    )
+
+    assert plan_run.main(["--done"]) == 0
+    output = capsys.readouterr().out
+    assert "skipped Done task(s) without an up-to-date acceptance" in output
+    assert "TASK-1" in output
+
+
+def test_refresh_evidence_refuses_an_open_task_without_closeout(tmp_path, monkeypatch, capsys):
+    layout = build(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    start_task(layout)
+    capsys.readouterr()
+    assert plan_task.main(["set", "TASK-1", "--refresh-evidence"]) == 1
+    output = capsys.readouterr().out
+    assert "has no closeout" in output and "not Done" in output

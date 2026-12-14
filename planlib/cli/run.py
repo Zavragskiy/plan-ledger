@@ -26,29 +26,46 @@ from planlib.evidence import closeout_evidence
 from planlib.shards import declared
 
 
-def _backfill_evidence(layout, shards: list[str]) -> int:
+def _ids(items: list[str], limit: int = 5) -> str:
+    shown = ", ".join(items[:limit])
+    if len(items) > limit:
+        shown += f" … and {len(items) - limit} more"
+    return shown
+
+
+def _backfill_evidence(layout, shards: list[str]) -> tuple[int, list[str], list[str]]:
     """Обновить evidence Done-задач после повторной приёмки (`plan-run --done`).
 
     Миграция 0.6: задачи, закрытые раньше, не имеют ``set``/``tree``. После
     успешного прогона их шардов блок пересчитывается, и гейт перестаёт зависеть
-    от локальной doit-БД. Путь ``--all``/явных шардов план не трогает: CI не
-    должен делать checkout грязным.
+    от локальной doit-БД. Задачи 0.4.x, закрытые без closeout, получают конверт
+    с одним ``evidence`` (без выдуманного outcome) — иначе отпечаток некуда
+    записать (#22). Путь ``--all``/явных шардов план не трогает: CI не должен
+    делать checkout грязным.
+
+    Возвращает (обновлено, пропущено без доказательства, закрыто без outcome).
     """
     targets = set(shards)
-    touched = 0
+    refreshed = 0
+    skipped: list[str] = []
+    without_outcome: list[str] = []
     clear_cache()  # прогон только что переписал БД: состояние берём заново один раз
     for task in load_tasks(layout.tasks):
         if task.status != "Done" or not task.shard or task.shard not in targets:
             continue
-        if task.closeout is None:
-            continue
         state = acceptance_state(layout, task.shard)
         if state != "up-to-date":
+            skipped.append(task.id)
             continue
-        task.closeout.evidence = closeout_evidence(layout, task, state)
+        evidence = closeout_evidence(layout, task, state)
+        if task.closeout is None:
+            task.closeout = model.Closeout(evidence=evidence)
+            without_outcome.append(task.id)
+        else:
+            task.closeout.evidence = evidence
         model.save(task, layout.tasks)
-        touched += 1
-    return touched
+        refreshed += 1
+    return refreshed, skipped, without_outcome
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -154,9 +171,23 @@ def main(argv: list[str] | None = None) -> int:
     if errors:
         print(errors)
     if args.done and result.returncode == 0:
-        touched = _backfill_evidence(layout, args.shards)
-        if touched:
-            print(f"evidence refreshed for {touched} Done task(s)")
+        refreshed, skipped, without_outcome = _backfill_evidence(layout, args.shards)
+        if refreshed:
+            print(f"evidence refreshed for {refreshed} Done task(s)")
+        if without_outcome:
+            print(
+                "no closeout: evidence recorded, the verdict stays no-closeout: "
+                + _ids(without_outcome)
+            )
+            print(
+                f'  add an outcome to close them: plan-task set {without_outcome[0]} '
+                '--outcome "..."'
+            )
+        if skipped:
+            print(
+                "skipped Done task(s) without an up-to-date acceptance "
+                f"(run plan-run <shard>): {_ids(skipped)}"
+            )
     return result.returncode
 
 

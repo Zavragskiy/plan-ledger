@@ -405,9 +405,21 @@ def main(argv: list[str] | None = None) -> int:
         task.closed = _now()
     if args.refresh_evidence:
         if task.closeout is None:
-            print(f"refused: {task.id} has no closeout to refresh")
-            return 1
-        task.closeout.evidence = _evidence(layout, task)
+            if task.status != "Done":
+                print(
+                    f"refused: {task.id} has no closeout to refresh and is not Done; "
+                    "evidence is recorded for closed tasks"
+                )
+                return 1
+            # 0.4.x закрывал задачи без closeout: отпечаток пишем в конверт без
+            # outcome, чтобы амнистия no-closeout осталась видимой (#22).
+            evidence = _evidence(layout, task)
+            if not evidence:
+                print(f"refused: {task.id} has no shard and no git HEAD to record")
+                return 1
+            task.closeout = model.Closeout(evidence=evidence)
+        else:
+            task.closeout.evidence = _evidence(layout, task)
     try:
         path = model.save(task, tasks)
     except ValueError as error:

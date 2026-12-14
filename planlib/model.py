@@ -52,7 +52,9 @@ class Closeout:
         )
 
     def to_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {"outcome": self.outcome}
+        data: dict[str, object] = {}
+        if self.outcome:
+            data["outcome"] = self.outcome
         if self.decisions:
             data["decisions"] = list(self.decisions)
         if self.followups:
