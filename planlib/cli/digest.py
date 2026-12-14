@@ -142,6 +142,7 @@ def build(layout: Layout, args: argparse.Namespace) -> dict:
         "done": sum(task.status == "Done" for task in tasks),
         "open": sum(task.status != "Done" for task in tasks),
         "stale": 0,
+        "no_evidence": 0,
         "unconfirmed": 0,
         "no_closeout": 0,
     }
@@ -149,6 +150,7 @@ def build(layout: Layout, args: argparse.Namespace) -> dict:
         state = state_of(task)
         verdict = classify(task, state)
         totals["stale"] += verdict == "stale"
+        totals["no_evidence"] += state == "no-evidence"
         totals["no_closeout"] += verdict == "no-closeout"
         totals["unconfirmed"] += (
             task.status != "Done" and state not in {"up-to-date", "no-acceptance"}
@@ -180,7 +182,8 @@ def _print(data: dict) -> None:
     totals = data["totals"]
     print(
         f"\ntotal {totals['total']}: done {totals['done']}, open {totals['open']}, "
-        f"stale {totals['stale']}, not confirmed {totals['unconfirmed']}, "
+        f"stale {totals['stale']}, no evidence {totals['no_evidence']}, "
+        f"not confirmed {totals['unconfirmed']}, "
         f"no closeout {totals['no_closeout']}"
     )
     print(

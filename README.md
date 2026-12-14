@@ -100,6 +100,15 @@ with changed inputs was never proven, so it is reported as `not confirmed`, not 
 the totals still cover the whole plan (`N Done hidden` is printed; the JSON summary carries
 `hidden_done`).
 
+`no-evidence` is a separate acceptance state, not a kind of diff: the shard has no record in the
+local doit database (fresh clone, another worktree, CI without `plan-run`, `git clean -xdf`). It is
+decided before doit runs, from the record keys of the database, so `plan-check` on such a tree
+starts no subprocess and creates no `.doit.db*` — the read-only question does not write. The detail
+names the missing record (`no acceptance in this environment: <shard> is not recorded in the doit
+database`), the JSON row carries `evidence: "none"`, and the gate prints a `NO EVIDENCE` section
+(`summary.no_evidence`). The verdict stays `stale`: an unproven shard is not green, and a fresh
+clone is not evidence.
+
 `plan-status` and `plan-check` show the first three changed paths plus a count
 (`changed: a.py, b.py, c.py (+343 more)`) and keep `detail: null` for rows where the verdict needs
 no diagnostic. `--with-detail` restores the full list; `PLAN_LEDGER_MAX_LISTED` still caps how much
@@ -117,7 +126,7 @@ plan-digest --since 90d --json         # recent Done closeouts for a machine
 
 - one row per task: `id, status, shard, ready, ac x/y, acceptance, verdict, outcome, closed`;
 - totals are always printed and never depend on `--limit` or `--status`:
-  `total 30, done 16, open 14, stale 0, not confirmed 0, no closeout 2` plus
+  `total 30, done 16, open 14, stale 0, no evidence 0, not confirmed 0, no closeout 2` plus
   `shards proven: 2/3 of dodo.py`;
 - no acceptance detail by default (`--with-detail` for debugging); truncation is explicit
   (`hidden: 9 limit`);
@@ -278,9 +287,10 @@ Wire `plan-check` into pre-commit; [`.pre-commit-config.yaml`](.pre-commit-confi
   it in full.
 - A failing acceptance prints one error line (`ValueError: …`, `ERROR: …`) instead of a traceback
   tail; a shard missing from `dodo.py` is reported as `unknown`, not as a crash.
-- When the doit database does not exist at all (fresh clone, CI without `plan-run`), the detail says
-  `no acceptance in this environment: <shard> has no doit database` instead of listing every source
-  file as changed. The verdict stays `stale`: the shard is still unproven, only the reason is named.
+- When the doit database does not exist at all (fresh clone, CI without `plan-run`) or has no record
+  for the shard (another worktree proved a different shard), the acceptance is `no-evidence` and the
+  detail names the missing record instead of listing every source file as changed. The check runs
+  before doit, so it neither creates the database nor turns a later run into a false diff.
 
 ## Layout of this repository
 
@@ -288,7 +298,7 @@ Wire `plan-check` into pre-commit; [`.pre-commit-config.yaml`](.pre-commit-confi
 |---|---|
 | `planlib/config.py` | layout resolution: config search, overrides, errors |
 | `planlib/model.py` | task model: frontmatter, sections, acceptance, `Blocked`, `owner` |
-| `planlib/acceptance.py` | doit invocation and status: `up-to-date` / `run` / `error` / `unknown` |
+| `planlib/acceptance.py` | doit invocation and status: `up-to-date` / `run` / `error` / `unknown` / `no-evidence` |
 | `planlib/shards.py` | shard discovery: `doit list` with a `task_*` AST fallback |
 | `planlib/cli/` | `task`, `status`, `gate`, `run`, `shard`, `init`, `importer`, `scraper` |
 | `backlog/` | demo project with three shards |

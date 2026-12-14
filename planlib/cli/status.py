@@ -13,7 +13,14 @@ from __future__ import annotations
 import argparse
 import json
 
-from planlib import acceptance_detail, acceptance_state, clear_cache, load_tasks, ready
+from planlib import (
+    acceptance_detail,
+    acceptance_state,
+    clear_cache,
+    evidence_state,
+    load_tasks,
+    ready,
+)
 from planlib.config import (
     Layout,
     LayoutError,
@@ -49,6 +56,7 @@ def build(layout: Layout, with_detail: bool = False) -> dict:
                 "dependencies": task.dependencies,
                 "shard": task.shard,
                 "acceptance": state,
+                "evidence": evidence_state(layout, task.shard) if task.shard else "none",
                 "detail": detail_for(task, state, detail, verdict, with_detail),
                 "verdict": verdict,
                 "priority": task.priority,
@@ -70,6 +78,7 @@ def build(layout: Layout, with_detail: bool = False) -> dict:
             "todo": sum(row["status"] == "To Do" for row in rows),
             "blocked": sum(not row["ready"] for row in rows if row["status"] != "Done"),
             "stale": sum(row["verdict"] == "stale" for row in rows),
+            "no_evidence": sum(row["acceptance"] == "no-evidence" for row in rows),
             "unconfirmed": sum(
                 row["status"] != "Done"
                 and row["acceptance"] not in {"up-to-date", "no-acceptance"}
@@ -81,7 +90,9 @@ def build(layout: Layout, with_detail: bool = False) -> dict:
 
 
 def _detail_line(row: dict) -> str | None:
-    if row["detail"] and row["acceptance"] in ERROR_STATES:
+    if row["detail"] and (
+        row["acceptance"] in ERROR_STATES or row["acceptance"] == "no-evidence"
+    ):
         return row["detail"]
     return None
 
@@ -155,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         f"\ntotal {summary['total']}: done {summary['done']}, "
         f"in progress {summary['in_progress']}, to do {summary['todo']}, "
         f"blocked {summary['blocked']}, stale {summary['stale']}, "
+        f"no evidence {summary['no_evidence']}, "
         f"not confirmed {summary['unconfirmed']}, "
         f"unchecked criteria {summary['incomplete']}"
     )

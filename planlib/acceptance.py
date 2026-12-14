@@ -3,10 +3,16 @@
 doit вызывается с явными ``-f`` (dodo), ``-d`` (корень кода) и ``--db-file`` (БД
 состояния), поэтому раскладка не зависит от cwd: относительные ``file_dep``
 резолвятся от корня кода, а БД лежит в каталоге состояния.
+
+Перед первым вызовом doit снимается снимок доказательств: есть ли запись шарда в
+doit-БД. Если записи нет, шард получает ``no-evidence`` и doit не запускается —
+иначе ``list --status`` создаёт пустую БД, а следующий ``info`` выдаёт список
+изменившихся файлов на дереве, которое никто не менял (#20).
 """
 
 from __future__ import annotations
 
+import dbm
 import os
 import pathlib
 import re
@@ -102,6 +108,7 @@ def clear_cache() -> None:
     """Забыть закэшированные состояния (тесты и долгоживущие процессы)."""
     _CACHE.clear()
     _BATCH.clear()
+    _EVIDENCE.clear()
 
 
 def _db_files(path: pathlib.Path) -> list[pathlib.Path]:
@@ -115,6 +122,73 @@ def _db_files(path: pathlib.Path) -> list[pathlib.Path]:
 
 def _db_present(path: pathlib.Path) -> bool:
     return any(candidate.exists() for candidate in _db_files(path))
+
+
+_NO_RECORDS = object()  # БД есть, но прочитать её здесь нельзя: решает doit
+_DBM_FAILURES = (OSError, ValueError) + tuple(dbm.error)
+
+
+def _db_key_text(raw: bytes | str) -> str:
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "surrogateescape")
+    return str(raw)
+
+
+def _db_records(path: pathlib.Path) -> frozenset[str] | None | object:
+    """Имена задач с записью в БД: None — БД нет, ``_NO_RECORDS`` — не читается.
+
+    Читаем напрямую через ``dbm``: ``doit dumpdb`` печатает repr ключей и ломается
+    на не-ASCII, а ``doit info``/``list --status`` создают пустую БД побочно и
+    поэтому не годятся для вопроса «есть ли доказательство».
+    """
+    if not _db_present(path):
+        return None
+    try:
+        database = dbm.open(str(path), "r")
+    except _DBM_FAILURES:  # бэкенд отсутствует или файл чужой
+        return _NO_RECORDS
+    try:
+        return frozenset(_db_key_text(key) for key in database.keys())
+    except _DBM_FAILURES:
+        return _NO_RECORDS
+    finally:
+        try:
+            database.close()
+        except _DBM_FAILURES:  # pragma: no cover - закрытие не критично
+            pass
+
+
+_EVIDENCE: dict[tuple[str, str], frozenset[str] | None | object] = {}
+
+
+def _records(layout: Layout) -> frozenset[str] | None | object:
+    """Снимок записей БД до первого doit-вызова; ключ — (dodo, БД), не mtime.
+
+    mtime-ключ здесь неверен: ``_info`` пересчитывает ``_scope`` уже после батча,
+    а батч сам создаёт БД (``doit list --status``), поэтому снимок должен быть
+    снят один раз за процесс и не зависеть от последующих записей.
+    """
+    key = (str(layout.dodo), str(layout.db))
+    if key not in _EVIDENCE:
+        _EVIDENCE[key] = _db_records(layout.db)
+    return _EVIDENCE[key]
+
+
+def evidence_state(layout: Layout, shard: str) -> str:
+    """``db`` — у шарда есть запись в doit-БД, ``none`` — доказательства нет."""
+    records = _records(layout)
+    if records is None:
+        return "none"
+    if records is _NO_RECORDS:
+        return "db"  # БД не читается: источником остаётся сам doit
+    return "db" if shard in records else "none"
+
+
+def _no_evidence_detail(shard: str) -> str:
+    return (
+        f"no acceptance in this environment: {shard} is not recorded in the "
+        f"doit database (run plan-run {shard})"
+    )
 
 
 def _db_stamp(path: pathlib.Path) -> int:
@@ -174,6 +248,8 @@ def acceptance_state(layout: Layout, shard: str) -> str:
         return "no-dodo"
     if doit_executable(layout) is None:
         return "no-doit"
+    if evidence_state(layout, shard) == "none":
+        return "no-evidence"
     states = _batch_states(layout)
     if states is not None and shard in states:
         return states[shard]
@@ -182,6 +258,8 @@ def acceptance_state(layout: Layout, shard: str) -> str:
 
 def acceptance_detail(layout: Layout, shard: str) -> str:
     """Подробность (``changed: …``) через ``doit info``; кэшируется с состоянием."""
+    if acceptance_state(layout, shard) == "no-evidence":
+        return _no_evidence_detail(shard)
     return _info(layout, shard)[1]
 
 
@@ -189,11 +267,14 @@ def acceptance_states(layout: Layout) -> dict[str, str] | None:
     """Все состояния шардов одним батчем; None, если ``doit list --status`` недоступен."""
     if not layout.dodo.is_file() or doit_executable(layout) is None:
         return None
+    if _records(layout) is None:
+        # Доказательств нет вовсе: батч только создал бы пустую БД.
+        return None
     return _batch_states(layout)
 
 
 def acceptance_status(layout: Layout, shard: str) -> tuple[str, str]:
-    """(up-to-date | run | error | unknown | no-doit | no-dodo, подробность).
+    """(up-to-date | run | error | unknown | no-evidence | no-doit | no-dodo, подробность).
 
     Совместимый вход: ``up-to-date`` разрешается из батча без ``doit info``;
     для остальных состояний вызывается ``info``, потому что подробность —
@@ -202,6 +283,8 @@ def acceptance_status(layout: Layout, shard: str) -> tuple[str, str]:
     state = acceptance_state(layout, shard)
     if state == "up-to-date":
         return "up-to-date", ""
+    if state == "no-evidence":
+        return "no-evidence", _no_evidence_detail(shard)
     return _info(layout, shard)
 
 
@@ -219,13 +302,8 @@ def _acceptance_status(layout: Layout, shard: str) -> tuple[str, str]:
         return "error", missing
     changed = _listed(CHANGED, output, layout.root, "changed")
     if changed is not None:
-        if not _db_present(layout.db):
-            # БД нет вовсе: «файлы изменились» — ложный диагноз, приёмки просто
-            # не было в этом окружении (свежий clone, CI без прогона).
-            return "run", (
-                f"no acceptance in this environment: {shard} has no doit database "
-                f"(run `plan-run {shard}`)"
-            )
+        # «Нет записи» сюда не доходит: evidence_state отсекает такой шард до
+        # doit-вызова. Здесь — настоящая дельта входов или нечитаемая БД.
         return "run", changed
     where = _relative(layout.root, str(layout.dodo))
     if re.search(r"Unknown task|Task not found|Invalid parameter", output, re.I):

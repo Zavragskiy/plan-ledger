@@ -11,7 +11,13 @@ from __future__ import annotations
 import argparse
 import json
 
-from planlib import acceptance_detail, acceptance_state, clear_cache, load_tasks
+from planlib import (
+    acceptance_detail,
+    acceptance_state,
+    clear_cache,
+    evidence_state,
+    load_tasks,
+)
 from planlib.config import (
     Layout,
     LayoutError,
@@ -42,6 +48,7 @@ def build(layout: Layout) -> dict:
                 "in_dodo": True,
                 "tasks": linked.get(name, []),
                 "acceptance": state,
+                "evidence": evidence_state(layout, name),
                 "detail": detail,
             }
         )
@@ -52,6 +59,7 @@ def build(layout: Layout) -> dict:
                 "in_dodo": False,
                 "tasks": linked[name],
                 "acceptance": "unknown",
+                "evidence": "none",
                 "detail": "",
             }
         )

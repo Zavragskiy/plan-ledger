@@ -10,7 +10,13 @@ import argparse
 import json
 import sys
 
-from planlib import acceptance_detail, acceptance_state, clear_cache, load_tasks
+from planlib import (
+    acceptance_detail,
+    acceptance_state,
+    clear_cache,
+    evidence_state,
+    load_tasks,
+)
 from planlib.config import (
     Layout,
     LayoutError,
@@ -41,6 +47,7 @@ def collect(layout: Layout, tasks, with_detail: bool = False) -> list[dict]:
                 "status": task.status,
                 "shard": task.shard,
                 "acceptance": state,
+                "evidence": evidence_state(layout, task.shard) if task.shard else "none",
                 "detail": detail_for(task, state, detail, verdict, with_detail),
                 "verdict": verdict,
                 "criteria": task.criteria,
@@ -96,14 +103,22 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     rows = collect(layout, tasks, args.with_detail)
-    stale = [row for row in rows if row["verdict"] == "stale"]
+    # ``stale`` в summary — счётчик вердикта (no-evidence входит в него), а
+    # секции ниже разведены: у «нет доказательства» своя причина и свой текст.
+    no_evidence = [row for row in rows if row["acceptance"] == "no-evidence"]
+    stale = [
+        row
+        for row in rows
+        if row["verdict"] == "stale" and row["acceptance"] != "no-evidence"
+    ]
     incomplete = [row for row in rows if row["verdict"] == "incomplete"]
     unverified = [row for row in rows if row["verdict"] == "unverified"]
     no_closeout = [row for row in rows if row["verdict"] == "no-closeout"]
     summary = {
         "tasks": len(rows),
         "ok": sum(row["verdict"] == "ok" for row in rows),
-        "stale": len(stale),
+        "stale": sum(row["verdict"] == "stale" for row in rows),
+        "no_evidence": len(no_evidence),
         "incomplete": len(incomplete),
         "unverified": len(unverified),
         "no_closeout": len(no_closeout),
@@ -129,8 +144,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"{row['id']:8} {row['status']:12} {ac:6} {shard:9} "
                 f"{row['acceptance']:13} {row['verdict']}"
             )
-            if row["verdict"] in {"stale", "incomplete"} and row["detail"]:
+            if (
+                row["verdict"] in {"stale", "incomplete"}
+                and row["detail"]
+                and row["acceptance"] != "no-evidence"
+            ):
                 print(f"{'':8} └─ {row['detail']}")
+        if no_evidence:
+            print("\nNO EVIDENCE (no doit record in this checkout, not a tree diff):")
+            for row in no_evidence:
+                print(
+                    f" - {row['id']}: acceptance {row['shard']} has no record here "
+                    f"(run plan-run {row['shard']})"
+                )
         if stale:
             print("\nSTALE:")
             for row in stale:
@@ -148,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
             for row in no_closeout:
                 print(f" - {row['id']}: {row['title'][:60]}")
 
-    if stale or incomplete:
+    if stale or no_evidence or incomplete:
         return 1
     if args.strict and (unverified or no_closeout):
         return 2

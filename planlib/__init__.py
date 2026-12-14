@@ -8,6 +8,7 @@ from .acceptance import (
     clear_cache,
     compact_detail,
     doit_executable,
+    evidence_state,
 )
 from .config import Layout, LayoutError, resolve
 from .model import (
@@ -36,6 +37,7 @@ __all__ = [
     "compact_detail",
     "create",
     "doit_executable",
+    "evidence_state",
     "find",
     "load_tasks",
     "ready",
